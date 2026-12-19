@@ -1,0 +1,335 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>TraceGate — Pure C11 TCP Proxy Dashboard</title>
+<style>
+  :root {
+    --bg: #F8FAFC; --surface: #FFFFFF; --muted: #F1F5F9; --line: #E2E8F0;
+    --ink: #0F172A; --ink2: #475569; --ink3: #64748B;
+    --accent: #0F766E; --accent-h: #115E59; --accent-s: #F0FDFA;
+    --ok: #15803D; --warn: #B45309; --bad: #B91C1C;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    --sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: var(--sans); background: var(--bg); color: var(--ink); font-size: 13px; }
+  header { position: sticky; top: 0; z-index: 10; background: var(--surface); border-bottom: 1px solid var(--line); padding: 12px 24px; display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+  .brand { font-weight: 700; font-size: 16px; letter-spacing: -0.02em; }
+  .sub { font-size: 11px; color: var(--ink3); font-family: var(--mono); }
+  nav { display: flex; gap: 6px; flex-wrap: wrap; }
+  nav button { background: transparent; border: 1px solid transparent; padding: 7px 12px; border-radius: 6px; font-weight: 600; font-size: 12px; color: var(--ink2); cursor: pointer; }
+  nav button.active { background: var(--accent-s); color: var(--accent); border-color: #99F6E4; }
+  nav button:hover:not(.active) { background: var(--muted); color: var(--ink); }
+  .actions { display: flex; gap: 8px; }
+  button.btn { border: 1px solid var(--line); background: var(--surface); color: var(--ink); padding: 7px 13px; border-radius: 6px; font-weight: 600; font-size: 12px; cursor: pointer; }
+  button.btn:hover { background: var(--muted); }
+  button.btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button.btn.primary:hover { background: var(--accent-h); }
+  main { max-width: 1240px; margin: 0 auto; padding: 20px 24px 48px; }
+  .grid4 { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px; }
+  .grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(360px, 1fr)); gap: 14px; margin-top: 14px; }
+  .card { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 16px; }
+  .label { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--ink3); font-weight: 600; }
+  .kpi { font-family: var(--mono); font-size: 24px; font-weight: 700; margin-top: 6px; font-variant-numeric: tabular-nums; }
+  .hint { font-size: 11.5px; color: var(--ink3); margin-top: 4px; font-family: var(--mono); }
+  h3 { margin: 0 0 10px; font-size: 13px; font-weight: 700; color: var(--ink); }
+  table { width: 100%; border-collapse: collapse; font-size: 12px; }
+  th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); }
+  th { font-size: 11px; text-transform: uppercase; color: var(--ink3); background: var(--bg); }
+  td.mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+  .state-ok { color: var(--ok); font-weight: 700; font-family: var(--mono); }
+  .state-warn { color: var(--warn); font-weight: 700; font-family: var(--mono); }
+  .state-bad { color: var(--bad); font-weight: 700; font-family: var(--mono); }
+  .controls { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+  select, input[type=number] { padding: 6px 10px; border: 1px solid var(--line); border-radius: 6px; font-size: 12px; font-family: var(--mono); background: #fff; }
+  pre { background: #0F172A; color: #E2E8F0; padding: 14px; border-radius: 6px; overflow: auto; font-family: var(--mono); font-size: 11.5px; line-height: 1.5; max-height: 400px; margin: 10px 0 0; }
+  .hidden { display: none; }
+  .msg { font-size: 12px; color: var(--accent); font-family: var(--mono); margin-top: 8px; }
+  svg { display: block; width: 100%; height: auto; }
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <div class="brand">TraceGate</div>
+    <div class="sub">Pure C11 epoll TCP Proxy · Zero External Dependencies</div>
+  </div>
+  <nav>
+    <button class="active" data-tab="overview">Overview</button>
+    <button data-tab="traffic">Traffic &amp; Faults</button>
+    <button data-tab="algorithms">Algorithms</button>
+    <button data-tab="tests">Tests &amp; Bench</button>
+  </nav>
+  <div class="actions">
+    <button class="btn" onclick="resetStats()">Reset Counters</button>
+    <button class="btn primary" onclick="sendTraffic('burst')">Send Burst</button>
+  </div>
+</header>
+
+<main>
+  <!-- Overview -->
+  <section id="tab-overview">
+    <div class="grid4">
+      <div class="card"><div class="label">Total Connections</div><div class="kpi" id="k-conns">0</div><div class="hint" id="k-fail">0 failed · 0 retries</div></div>
+      <div class="card"><div class="label">TTFB Latency (p99)</div><div class="kpi" id="k-p99">0 us</div><div class="hint" id="k-p50">p50: 0 us · p95: 0 us</div></div>
+      <div class="card"><div class="label">Bytes Relayed (In / Out)</div><div class="kpi" id="k-bytes">0 / 0</div><div class="hint" id="k-bp">0 backpressure pauses</div></div>
+      <div class="card"><div class="label">CUSUM Drift Score</div><div class="kpi" id="k-cusum">0.000</div><div class="hint" id="k-anom">Nominal · 0 alarms</div></div>
+    </div>
+
+    <div class="grid2">
+      <div class="card">
+        <h3>HDR Log-Linear Latency Histogram</h3>
+        <div id="chart-hdr"></div>
+      </div>
+      <div class="card">
+        <h3>Backends &amp; Circuit Breaker Status</h3>
+        <table>
+          <thead><tr><th>Backend</th><th>Port</th><th>Conns</th><th>EWMA RTT</th><th>State</th><th>Action</th></tr></thead>
+          <tbody id="tbl-backends"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="card" style="margin-top:14px">
+      <h3>Recent Proxied Connections</h3>
+      <div style="overflow-x:auto">
+        <table>
+          <thead><tr><th>ID</th><th>Backend</th><th>Bytes In/Out</th><th>Connect</th><th>TTFB</th><th>Duration</th><th>Reason</th></tr></thead>
+          <tbody id="tbl-conns"></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- Traffic & Faults -->
+  <section id="tab-traffic" class="hidden">
+    <div class="grid2" style="margin-top:0">
+      <div class="card">
+        <h3>Runtime Proxy Configuration</h3>
+        <div class="controls" style="margin-bottom:12px">
+          <label>Policy
+            <select id="cfg-policy">
+              <option value="p2c_ewma">p2c_ewma</option>
+              <option value="least_conn">least_conn</option>
+              <option value="round_robin">round_robin</option>
+            </select>
+          </label>
+          <label>Rate Limit (B/s, 0=off)
+            <input id="cfg-rate" type="number" min="0" step="1024" value="0" style="width:120px" />
+          </label>
+          <label style="display:flex;align-items:center;gap:6px">
+            <input id="cfg-zc" type="checkbox" /> zero-copy splice(2)
+          </label>
+        </div>
+        <button class="btn primary" onclick="applyConfig()">Apply Config</button>
+        <div class="msg" id="cfg-msg"></div>
+      </div>
+
+      <div class="card">
+        <h3>Real TCP Traffic &amp; Fault Scenarios</h3>
+        <div class="controls">
+          <button class="btn primary" onclick="sendTraffic('burst')">Burst (24 conns)</button>
+          <button class="btn" onclick="sendTraffic('spike')">Latency Spike (28 ms)</button>
+          <button class="btn" onclick="sendTraffic('slow_reader')">Slow Reader Backpressure</button>
+          <button class="btn" onclick="sendTraffic('failover')">Failover (Kill gamma)</button>
+        </div>
+        <div class="msg" id="tx-msg">Idle.</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Algorithms -->
+  <section id="tab-algorithms" class="hidden">
+    <div class="grid2" style="margin-top:0">
+      <div class="card">
+        <h3>1. HDR Log-Linear Histogram (O(1))</h3>
+        <p style="color:var(--ink2);margin:0 0 8px">Uses <code>__builtin_clzll</code> with 4-bit linear sub-buckets for constant-time recording in fixed memory.</p>
+        <div class="hint" id="alg-hdr">Loading...</div>
+      </div>
+      <div class="card">
+        <h3>2. Welford + EWMA + Page CUSUM (O(1))</h3>
+        <p style="color:var(--ink2);margin:0 0 8px">Separates isolated jitter spikes from sustained latency shifts using one-sided cumulative sum drift scoring.</p>
+        <div class="hint" id="alg-cusum">Loading...</div>
+      </div>
+      <div class="card">
+        <h3>3. P2C-EWMA + Circuit Breaker</h3>
+        <p style="color:var(--ink2);margin:0 0 8px">Power-of-Two-Choices random sampling paired with asymmetric Peak-EWMA RTT cost and exponential backoff tripping.</p>
+        <div class="hint" id="alg-p2c">Loading...</div>
+      </div>
+      <div class="card">
+        <h3>4. Token Bucket + Zero-Copy splice(2)</h3>
+        <p style="color:var(--ink2);margin:0 0 8px">Monotonic byte-quota clamping via <code>tg_ringbuf_write_fd_max()</code> and automatic splice(2) fallback on EINVAL/ENOSYS.</p>
+        <div class="hint" id="alg-zc">Loading...</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Tests & Bench -->
+  <section id="tab-tests" class="hidden">
+    <div class="card">
+      <h3>Run C11 Unit/Integration Tests &amp; Tail-Latency Benchmark</h3>
+      <div class="controls">
+        <button class="btn primary" onclick="runCmd('/api/tests/run', 'out-tests')">Run make test</button>
+        <button class="btn" onclick="runCmd('/api/bench/run', 'out-tests')">Run make bench</button>
+        <button class="btn" onclick="loadProm()">View /metrics (Prometheus)</button>
+      </div>
+      <pre id="out-tests">Click a button above to execute the compiled C11 binaries directly via tools/tg_gui.c.</pre>
+    </div>
+  </section>
+</main>
+
+<script>
+const $ = (id) => document.getElementById(id);
+
+document.querySelectorAll('nav button').forEach(btn => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('nav button').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+    const tab = btn.dataset.tab;
+    ['overview','traffic','algorithms','tests'].forEach(t => {
+      $('tab-' + t).classList.toggle('hidden', t !== tab);
+    });
+  });
+});
+
+function fmtBytes(n) {
+  if (n >= 1048576) return (n / 1048576).toFixed(2) + ' MiB';
+  if (n >= 1024) return (n / 1024).toFixed(1) + ' KiB';
+  return n + ' B';
+}
+
+function renderHistogram(bands) {
+  const host = $('chart-hdr');
+  if (!bands || !bands.length) { host.innerHTML = '<div class="hint">No samples yet.</div>'; return; }
+  const max = Math.max(1, ...bands.map(b => b.count));
+  const w = 520, h = 190, padL = 32, padB = 30, bw = (w - padL - 12) / bands.length;
+  let bars = '';
+  bands.forEach((b, i) => {
+    const bh = Math.round((b.count / max) * (h - padB - 24));
+    const x = padL + i * bw + 3;
+    const y = h - padB - bh;
+    bars += `<rect x="${x}" y="${y}" width="${Math.max(4, bw - 6)}" height="${bh}" rx="3" fill="#0F766E" opacity="0.88" />`;
+    bars += `<text x="${x + (bw - 6)/2}" y="${h - 10}" text-anchor="middle" font-size="9" fill="#64748B" font-family="monospace">${b.label.replace('&lt;','<')}</text>`;
+    if (b.count > 0) bars += `<text x="${x + (bw - 6)/2}" y="${y - 4}" text-anchor="middle" font-size="9" fill="#0F172A" font-family="monospace">${b.count}</text>`;
+  });
+  host.innerHTML = `<svg viewBox="0 0 ${w} ${h}"><line x1="${padL}" y1="${h-padB}" x2="${w-8}" y2="${h-padB}" stroke="#CBD5E1"/>${bars}</svg>`;
+}
+
+let firstLoad = true;
+async function poll() {
+  try {
+    const r = await fetch('/api/snapshot', { cache: 'no-store' });
+    if (!r.ok) return;
+    const d = await r.json();
+    $('k-conns').textContent = d.totals.total_conns;
+    $('k-fail').textContent = `${d.totals.failed_conns} failed · ${d.totals.retries} retries`;
+    $('k-p99').textContent = `${d.latency.ttfb.p99_us} us`;
+    $('k-p50').textContent = `p50: ${d.latency.ttfb.p50_us} us · p95: ${d.latency.ttfb.p95_us} us`;
+    $('k-bytes').textContent = `${fmtBytes(d.totals.bytes_in)} / ${fmtBytes(d.totals.bytes_out)}`;
+    $('k-bp').textContent = `${d.totals.backpressure_events} backpressure pauses`;
+    $('k-cusum').textContent = d.anomaly.cusum_pos.toFixed(3);
+    $('k-anom').textContent = `${d.anomaly.in_anomaly ? 'DRIFT ALARM' : 'Nominal'} · ${d.anomaly.anomaly_count} alarms`;
+
+    renderHistogram(d.latency.histogram_bands);
+
+    $('tbl-backends').innerHTML = d.backends.map(b => {
+      const cls = b.cb_state === 'CLOSED' ? 'state-ok' : (b.cb_state === 'HALF_OPEN' ? 'state-warn' : 'state-bad');
+      const toggleLabel = b.enabled ? 'Disable' : 'Enable';
+      return `<tr>
+        <td><strong>${b.name}</strong></td>
+        <td class="mono">${b.port}</td>
+        <td class="mono">${b.total_conns} (${b.failed_conns} err)</td>
+        <td class="mono">${b.ewma_rtt_us.toFixed(0)} us</td>
+        <td class="${cls}">${b.cb_state}</td>
+        <td>
+          <button class="btn" style="padding:3px 8px;font-size:11px" onclick="toggleBackend(${b.index}, ${!b.enabled})">${toggleLabel}</button>
+          <button class="btn" style="padding:3px 8px;font-size:11px" onclick="resetCb(${b.index})">Reset CB</button>
+        </td>
+      </tr>`;
+    }).join('');
+
+    $('tbl-conns').innerHTML = (d.recent_conns || []).slice(0, 12).map(c =>
+      `<tr>
+        <td class="mono">#${c.id}</td>
+        <td class="mono">${c.backend}:${c.backend_port}</td>
+        <td class="mono">${c.bytes_in} / ${c.bytes_out}</td>
+        <td class="mono">${c.connect_rtt_us} us</td>
+        <td class="mono">${c.ttfb_us} us</td>
+        <td class="mono">${c.duration_us} us</td>
+        <td class="mono">${c.reason}${c.anomaly ? ' [DRIFT]' : ''}${c.backpressure ? ' [BP]' : ''}</td>
+      </tr>`
+    ).join('');
+
+    $('alg-hdr').textContent = `buckets=${d.latency.hdr_buckets} · struct_bytes=${d.latency.hdr_memory_bytes} · samples=${d.latency.ttfb.count}`;
+    $('alg-cusum').textContent = `mean=${d.anomaly.mean_us.toFixed(1)} us · std=${d.anomaly.stddev_us.toFixed(1)} us · ewma=${d.anomaly.ewma_us.toFixed(1)} us · cusum=${d.anomaly.cusum_pos.toFixed(3)} / h=${d.anomaly.cusum_h}`;
+    $('alg-p2c').textContent = `policy=${d.policy} · p2c_picks=${d.totals.p2c_picks} · retries=${d.totals.retries}`;
+    $('alg-zc').textContent = `zero_copy=${d.zero_copy_enabled} · zc_conns=${d.totals.zero_copy_conns} · fallbacks=${d.totals.zero_copy_fallbacks} · rate_limit=${d.rate_limit_bps} B/s`;
+
+    if (firstLoad) {
+      $('cfg-policy').value = d.policy;
+      $('cfg-rate').value = d.rate_limit_bps;
+      $('cfg-zc').checked = d.zero_copy_enabled;
+      firstLoad = false;
+    }
+  } catch (e) {}
+}
+
+async function applyConfig() {
+  const payload = {
+    policy: $('cfg-policy').value,
+    rate_limit_bps: parseInt($('cfg-rate').value || '0', 10),
+    zero_copy: $('cfg-zc').checked
+  };
+  await fetch('/api/config', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(payload) });
+  $('cfg-msg').textContent = 'Applied: ' + JSON.stringify(payload);
+  poll();
+}
+
+async function resetStats() {
+  await fetch('/api/config', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ reset: true }) });
+  poll();
+}
+
+async function toggleBackend(index, enabled) {
+  await fetch('/api/backend', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ index, enabled }) });
+  poll();
+}
+
+async function resetCb(index) {
+  await fetch('/api/backend', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ index, reset_cb: true }) });
+  poll();
+}
+
+async function sendTraffic(mode) {
+  const msg = $('tx-msg');
+  if (msg) msg.textContent = `Running ${mode}...`;
+  const r = await fetch('/api/traffic', {
+    method: 'POST',
+    headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({ mode, count: 24, concurrency: 4, payload_bytes: 4096 })
+  });
+  const d = await r.json();
+  if (msg) msg.textContent = `Done (${d.mode}): ${d.succeeded}/${d.sent} ok · ${fmtBytes(d.total_bytes)} · avg ${d.avg_ms} ms`;
+  poll();
+}
+
+async function runCmd(url, outId) {
+  $(outId).textContent = 'Running...';
+  const r = await fetch(url, { method: 'POST' });
+  const d = await r.json();
+  $(outId).textContent = d.output || '(no output)';
+}
+
+async function loadProm() {
+  $('out-tests').textContent = 'Fetching /metrics...';
+  const r = await fetch('/api/metrics');
+  $('out-tests').textContent = await r.text();
+}
+
+poll();
+setInterval(poll, 1200);
+</script>
+</body>
+</html>
